@@ -239,3 +239,62 @@ def test_a_temperature_follows_the_projects_unit_system(home_assistant: HomeAssi
     home_assistant.given_template_entities({"sensor": [{"name": "Water", "state": "20", "device_class": "temperature", "unit_of_measurement": "°C"}]})
 
     home_assistant.assert_entity_state("sensor.water", "68.0", expected_attributes={"unit_of_measurement": "°F"})
+
+
+@pytest.fixture
+def clean_checkout(config_root: Path) -> None:
+    """A project with missing unrelated files and fakesecrets.yaml instead of secrets.yaml."""
+    (config_root / "configuration.yaml").write_text(
+        "homeassistant:\n  time_zone: !secret tz\n  packages: !include_dir_named packages\nautomation: !include automations.yaml\nrest_command:\n  get_price:\n    url: !secret price_url\n",
+        encoding="utf-8",
+    )
+    (config_root / "fakesecrets.yaml").write_text("tz: Europe/London\nprice_url: http://prices.invalid/now\n", encoding="utf-8")
+
+
+@pytest.mark.usefixtures("clean_checkout")
+def test_clean_checkout_keeps_core_settings_and_uses_fakesecrets(home_assistant: HomeAssistant) -> None:
+    assert home_assistant.get_config()["time_zone"] == "Europe/London"
+    home_assistant.given_a_rest_command_response("rest_command.get_price", RestCommandResponse(content={"price": 9}))
+    assert home_assistant.call_action_with_response("rest_command", "get_price")["content"] == {"price": 9}
+
+
+def test_real_secrets_win_over_fakesecrets_for_unit_tests(config_root: Path) -> None:
+    from ha_integration_test_harness.unit.client import running_home_assistant
+
+    (config_root / "configuration.yaml").write_text("homeassistant:\n  time_zone: !secret tz\n", encoding="utf-8")
+    (config_root / "secrets.yaml").write_text("tz: Asia/Tokyo\n", encoding="utf-8")
+    (config_root / "fakesecrets.yaml").write_text("tz: UTC\n", encoding="utf-8")
+
+    with running_home_assistant() as ha:
+        assert ha.get_config()["time_zone"] == "Asia/Tokyo"
+
+
+def test_unreadable_core_settings_fail_instead_of_using_defaults(config_root: Path) -> None:
+    from ha_integration_test_harness.unit.client import running_home_assistant
+
+    (config_root / "configuration.yaml").write_text("homeassistant:\n  time_zone: !secret missing_tz\n", encoding="utf-8")
+
+    with pytest.raises(HomeAssistantClientError, match=r"Secret 'missing_tz' not found"), running_home_assistant():
+        pass
+
+
+def test_template_definition_reads_secret_from_fakesecrets_when_secrets_missing(config_root: Path) -> None:
+    from ha_integration_test_harness.unit.templates import read_definitions
+
+    (config_root / "fakesecrets.yaml").write_text("greeting: hello fake\n", encoding="utf-8")
+    (config_root / "templates.yaml").write_text("sensor:\n  - name: Greeting\n    state: !secret greeting\n", encoding="utf-8")
+
+    [(_label, item)] = read_definitions(["templates.yaml"], config_root)
+
+    assert item == {"sensor": [{"name": "Greeting", "state": "hello fake"}]}
+
+
+def test_template_definition_prefers_real_secrets_without_falling_through(config_root: Path) -> None:
+    from ha_integration_test_harness.unit.templates import read_definitions
+
+    (config_root / "secrets.yaml").write_text("other: value\n", encoding="utf-8")
+    (config_root / "fakesecrets.yaml").write_text("greeting: hello fake\n", encoding="utf-8")
+    (config_root / "templates.yaml").write_text("sensor:\n  - name: Greeting\n    state: !secret greeting\n", encoding="utf-8")
+
+    with pytest.raises(HomeAssistantClientError, match=r"Cannot read template definition .*greeting"):
+        read_definitions(["templates.yaml"], config_root)

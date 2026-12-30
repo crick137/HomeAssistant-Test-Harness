@@ -101,6 +101,8 @@ When the harness stages your configuration, it applies these rules:
 Make sure `fakesecrets.yaml` defines every secret your configuration references: the harness does not check this.
 Run `pytest --log-level=DEBUG` to see which source the staged `secrets.yaml` came from.
 
+In the [unit test environment](unit-test-environment.md#-what-is-read-from-your-project), the same root `fakesecrets.yaml` fallback applies to `configuration.yaml` core settings, `rest_command` actions and template definition files inside the configuration root. `ha_exclude_files` applies only when staging the integration test container; unit tests read files directly from the configuration root.
+
 ## Documentation
 
 - **[Architecture](architecture.md)** — When understanding the integration test environment: container layout, startup sequence, parallel execution, HA version
